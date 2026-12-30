@@ -2318,7 +2318,7 @@ def _find_visible_tab_now(
     for nv in name_variants:
         try:
             tab = root.get_by_role("tab", name=nv, exact=True).first
-            if hasattr(tab, "is_visible") and tab.is_visible(timeout=80) is True and _is_tab_clickable_in_strip(root, tab):
+            if hasattr(tab, "is_visible") and tab.is_visible(timeout=200) is True and _is_tab_clickable_in_strip(root, tab):
                 return _click_tab_element(click_wait_target, tab, "sheet_tab_role", nv, settle_ms)
         except Exception:
             pass
@@ -2328,7 +2328,7 @@ def _find_visible_tab_now(
                 "[role='tab'], .ba-common-tabList__innerContainer [role='tab'], "
                 ".bx--tabs__nav-item, .bx--tabs__nav-link, .pa--tab, .sheet-tab"
             ).filter(has_text=re.compile(rf"^\s*{re.escape(nv)}\s*$", re.IGNORECASE)).first
-            if hasattr(tab_cand, "is_visible") and tab_cand.is_visible(timeout=80) is True and _is_tab_clickable_in_strip(root, tab_cand):
+            if hasattr(tab_cand, "is_visible") and tab_cand.is_visible(timeout=200) is True and _is_tab_clickable_in_strip(root, tab_cand):
                 return _click_tab_element(click_wait_target, tab_cand, "sheet_tab_regex", nv, settle_ms)
         except Exception:
             pass
@@ -2365,7 +2365,7 @@ def _find_visible_tab_now(
             count = candidates.count() if hasattr(candidates, "count") else (1 if hasattr(candidates, "is_visible") else 0)
             for i in range(min(count, 5)):
                 tab = candidates.nth(i) if hasattr(candidates, "nth") else candidates
-                if hasattr(tab, "is_visible") and tab.is_visible(timeout=80) is True and _is_tab_clickable_in_strip(root, tab):
+                if hasattr(tab, "is_visible") and tab.is_visible(timeout=200) is True and _is_tab_clickable_in_strip(root, tab):
                     return _click_tab_element(click_wait_target, tab, "sheet_tab_exact", clean_name, settle_ms)
         except Exception:
             continue
@@ -2392,7 +2392,7 @@ def _find_visible_tab_now(
                 count = candidates.count() if hasattr(candidates, "count") else (1 if hasattr(candidates, "is_visible") else 0)
                 for i in range(min(count, 5)):
                     tab = candidates.nth(i) if hasattr(candidates, "nth") else candidates
-                    if hasattr(tab, "is_visible") and tab.is_visible(timeout=80) is True and _is_tab_clickable_in_strip(root, tab):
+                    if hasattr(tab, "is_visible") and tab.is_visible(timeout=200) is True and _is_tab_clickable_in_strip(root, tab):
                         return _click_tab_element(click_wait_target, tab, "sheet_tab_fallback", clean_name, settle_ms)
             except Exception:
                 continue
@@ -2461,7 +2461,7 @@ def _get_tabstrip_signature(root) -> str:
 
 
 def _wait_tabstrip_settle(page: Page, root, sig_before: str) -> str:
-    for wait_ms in (160, 120, 120):
+    for wait_ms in (350, 350, 350, 400, 400):
         try:
             page.wait_for_timeout(wait_ms)
         except Exception:
@@ -2558,6 +2558,24 @@ def _find_and_click_tab(page: Page, target: str, settle_ms: int = 5000, profile:
     if is_mock:
         return None
 
+    # Wait up to 2.5s for the tab strip to finish rendering on slower/remote page loads
+    for _wait_try in range(5):
+        has_any_chevron = any(
+            _find_active_tab_chevron(r, "right") is not None or _find_active_tab_chevron(r, "left") is not None
+            for r in search_roots
+        )
+        if has_any_chevron:
+            break
+        try:
+            page.wait_for_timeout(500)
+        except Exception:
+            break
+        search_roots = _tab_search_roots(page)
+        for root in search_roots:
+            tier = _find_visible_tab_now(root, clean_name, name_variants, allow_fallback, settle_ms, wait_page=page)
+            if tier:
+                return tier
+
     # 2. Scan across overflowed tabs by clicking active right (then left if we didn't start at left edge)
     for root in search_roots:
         directions_to_scan = ["right"]
@@ -2607,7 +2625,7 @@ def click(page: Page, target: str, profile: dict, raw_text: str = "") -> str:
     if has_imm_verify and not has_up_param and not has_up_confirm:
         action_settle_ms = 80
     elif has_up_confirm or has_up_param:
-        action_settle_ms = min(settle_ms, 800)
+        action_settle_ms = min(settle_ms, 2000)
     else:
         action_settle_ms = settle_ms
 
@@ -4308,97 +4326,134 @@ def _select_member_via_subset_editor(
 
     # Step 3: Switch from 'All roots' to 'All members' (Image 2)
     # STRICT SEQUENTIAL ORDER: 'All members' MUST be active before searching!
+    seteditor_scope = "#pa--seteditor-tearsheet-container-id, .pa--seteditor--view"
     is_all_members_ready = False
     for attempt_roots in range(1, 4):
         logger.info("Step 3 [Attempt %d/3]: Checking / switching scope to 'All members'...", attempt_roots)
 
         # 1. Check if 'All members' is already displayed as the active toolbar scope via Playwright locator
         try:
-            scope_ind = page.locator("#pa--seteditor-tearsheet-container-id, .pa--seteditor--view").locator(
-                "button, [role='combobox'], .bx--list-box__field, span, div"
-            ).filter(has_text=re.compile(r"^All members\b", re.IGNORECASE)).first
-            if hasattr(scope_ind, "is_visible") and scope_ind.is_visible(timeout=250) is True:
+            scope_ind = page.locator(seteditor_scope).locator(
+                "button, [role='combobox'], .bx--list-box__field, .cds--list-box__field, span, div"
+            ).filter(has_text=re.compile(r"^\s*All members\b", re.IGNORECASE)).first
+            if hasattr(scope_ind, "is_visible") and scope_ind.is_visible(timeout=500) is True:
                 logger.info("✅ 'All members' is already active on toolbar.")
                 is_all_members_ready = True
                 break
         except Exception:
             pass
 
-        # 2. Click the 'All roots' dropdown trigger to open the menu
+        # 2. Click the 'All roots' dropdown trigger to open the menu (scoped to Set Editor first!)
         clicked_roots = False
         roots_selectors = [
-            ":has-text('Available members') button:has-text('All roots')",
-            ":has-text('Available members') [role='combobox']:has-text('All roots')",
-            ":has-text('Available members') [role='button']:has-text('All roots')",
-            ":has-text('Available members') .bx--list-box__field:has-text('All roots')",
-            ":has-text('Available members') :text-is('All roots')",
             "#pa--seteditor-tearsheet-container-id button:has-text('All roots'):not(:has-text('('))",
             "#pa--seteditor-tearsheet-container-id [role='combobox']:has-text('All roots'):not(:has-text('('))",
             "#pa--seteditor-tearsheet-container-id [role='button']:has-text('All roots'):not(:has-text('('))",
+            "#pa--seteditor-tearsheet-container-id .bx--list-box__field:has-text('All roots')",
+            "#pa--seteditor-tearsheet-container-id .cds--list-box__field:has-text('All roots')",
+            ".pa--seteditor--view button:has-text('All roots'):not(:has-text('('))",
+            ".pa--seteditor--view [role='combobox']:has-text('All roots'):not(:has-text('('))",
+            ".pa--seteditor--view .bx--list-box__field:has-text('All roots')",
+            ".pa--seteditor--view .cds--list-box__field:has-text('All roots')",
+            "#pa--seteditor-tearsheet-container-id :text-is('All roots')",
+            ".pa--seteditor--view :text-is('All roots')",
             "button:has-text('All roots'):not(:has-text('('))",
             "[role='combobox']:has-text('All roots'):not(:has-text('('))",
             "[role='button']:has-text('All roots'):not(:has-text('('))",
             ".bx--list-box__field:has-text('All roots')",
+            ".cds--list-box__field:has-text('All roots')",
             ":text-is('All roots')",
-            ":has-text('Available members') button:has-text('roots')",
         ]
 
-        # Locator-based click on 'All roots' trigger (Priority 1)
+        roots_dropdown = None
         for r_sel in roots_selectors:
-            roots_dropdown = page.locator(r_sel).first
-            if hasattr(roots_dropdown, "is_visible") and roots_dropdown.is_visible(timeout=300) is True:
-                logger.info("Opening 'All roots' dropdown via %s...", r_sel)
-                try:
-                    roots_dropdown.click(timeout=1000)
-                except Exception:
-                    roots_dropdown.click(timeout=1000, force=True)
-                page.wait_for_timeout(450)
-                clicked_roots = True
-                break
+            try:
+                cand = page.locator(r_sel).first
+                if hasattr(cand, "is_visible") and cand.is_visible(timeout=500) is True:
+                    logger.info("Opening 'All roots' dropdown via %s...", r_sel)
+                    try:
+                        cand.click(timeout=2500)
+                    except Exception:
+                        cand.click(timeout=2500, force=True)
+                    roots_dropdown = cand
+                    clicked_roots = True
+                    break
+            except Exception:
+                continue
 
         if not clicked_roots:
-            page.wait_for_timeout(300)
+            page.wait_for_timeout(1000)
             continue
 
-        # 3. Select 'All members' from the opened dropdown menu
+        # 3. Poll up to ~2.5s for 'All members' option to render in dropdown / portal menu
         selected_am = False
         all_members_selectors = [
+            "[role='listbox'] [role='option']:has-text('All members')",
             "[role='option']:has-text('All members')",
             ".bx--list-box__menu-item:has-text('All members')",
+            ".cds--list-box__menu-item:has-text('All members')",
             "li:has-text('All members')",
             "[role='menuitem']:has-text('All members')",
             ".bx--list-box__menu :text-is('All members')",
+            ".cds--list-box__menu :text-is('All members')",
             ":text-is('All members')",
         ]
 
-        # Try locator click (Priority 1)
-        for am_sel in all_members_selectors:
-            all_members_option = page.locator(am_sel).first
-            if hasattr(all_members_option, "is_visible") and all_members_option.is_visible(timeout=400) is True:
-                logger.info("Selecting 'All members' via %s...", am_sel)
+        for poll_idx in range(6):
+            page.wait_for_timeout(450 if poll_idx == 0 else 400)
+            for am_sel in all_members_selectors:
                 try:
-                    all_members_option.click(timeout=1000)
+                    all_members_option = page.locator(am_sel).first
+                    if hasattr(all_members_option, "is_visible") and all_members_option.is_visible(timeout=300) is True:
+                        logger.info("Selecting 'All members' via %s...", am_sel)
+                        try:
+                            all_members_option.click(timeout=2500)
+                        except Exception:
+                            all_members_option.click(timeout=2500, force=True)
+                        selected_am = True
+                        break
                 except Exception:
-                    all_members_option.click(timeout=1000, force=True)
-                page.wait_for_timeout(500)
-                selected_am = True
+                    continue
+            if selected_am:
                 break
+            # Fallback regex option match
+            try:
+                rx_opt = page.locator("[role='option'], [role='menuitem'], .bx--list-box__menu-item, .cds--list-box__menu-item, li").filter(
+                    has_text=re.compile(r"^\s*all\s+members\s*$", re.IGNORECASE)
+                ).first
+                if hasattr(rx_opt, "is_visible") and rx_opt.is_visible(timeout=250) is True:
+                    logger.info("Selecting 'All members' via case-insensitive regex...")
+                    rx_opt.click(timeout=2500, force=True)
+                    selected_am = True
+                    break
+            except Exception:
+                pass
+            # If menu didn't open yet on poll 2, try pressing Enter/ArrowDown on the dropdown trigger
+            if poll_idx == 2 and roots_dropdown is not None:
+                try:
+                    roots_dropdown.press("Enter")
+                except Exception:
+                    pass
 
-        # CRITICAL: Wait for PAW to finish loading all members from TM1 server (spinner)
+        # CRITICAL: Wait for PAW to finish loading all members from TM1 server (spinner + 2s settle)
         _wait_for_paw_seteditor_spinner(timeout_ms=10000)
-        page.wait_for_timeout(600)
+        page.wait_for_timeout(2000)
 
-        # 4. Verify that 'All members' is now active
-        try:
-            scope_ind = page.locator("#pa--seteditor-tearsheet-container-id, .pa--seteditor--view").locator(
-                "button, [role='combobox'], .bx--list-box__field, span, div"
-            ).filter(has_text=re.compile(r"^All members\b", re.IGNORECASE)).first
-            if hasattr(scope_ind, "is_visible") and scope_ind.is_visible(timeout=250) is True:
-                is_all_members_ready = True
-                logger.info("✅ Step 3: Verified 'All members' is active on toolbar.")
-                break
-        except Exception:
-            pass
+        # 4. Verify that 'All members' is now active (poll up to ~2.5s)
+        for _v_try in range(5):
+            try:
+                scope_ind = page.locator(seteditor_scope).locator(
+                    "button, [role='combobox'], .bx--list-box__field, .cds--list-box__field, span, div"
+                ).filter(has_text=re.compile(r"^\s*All members\b", re.IGNORECASE)).first
+                if hasattr(scope_ind, "is_visible") and scope_ind.is_visible(timeout=400) is True:
+                    is_all_members_ready = True
+                    logger.info("✅ Step 3: Verified 'All members' is active on toolbar.")
+                    break
+            except Exception:
+                pass
+            page.wait_for_timeout(400)
+        if is_all_members_ready:
+            break
 
         # In unit tests with mocks, accept selected_am if evaluate is mocked
         if selected_am:

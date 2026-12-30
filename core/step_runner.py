@@ -495,7 +495,7 @@ def _run_step(
     elif screenshot_path or step_profile.get("has_upcoming_verify_step"):
         settle_ms = 50
     elif step_profile.get("has_upcoming_parameter_step") or step_profile.get("has_upcoming_confirm_click"):
-        settle_ms = min(settle_ms, 300)
+        settle_ms = min(settle_ms, 2000)
 
     if ctx.page is not None and settle_ms > 0:
         is_mock = hasattr(ctx.page, "_mock_return_value") or type(ctx.page).__name__ == "MagicMock"
