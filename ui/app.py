@@ -44,7 +44,65 @@ from core.interpreter import (
 )
 from core.models import ActionType
 from core.orchestrator import BackgroundSuiteRunner, run_test_suite, load_profile
-from reporting.report_writer import write_back_to_original, write_diagnostic_report, create_screenshots_zip
+from reporting.report_writer import (
+    write_back_to_original,
+    write_diagnostic_report,
+    create_screenshots_zip,
+    safe_export_filename,
+    build_testcase_docx_bytes,
+    build_testcase_pdf_bytes,
+    build_testcase_excel_bytes,
+    build_testcase_result_from_folder,
+)
+
+
+def _render_testcase_download_popover(tc_obj, key_prefix: str, label: str = "Download") -> None:
+    """Renders an on-demand Download popover offering step-by-step Word, PDF, and Excel reports."""
+    safe_name = safe_export_filename(getattr(tc_obj, "test_case", "TestCase"))
+    with st.popover(label):
+        st.caption("Step-by-step report with screenshots:")
+
+        if st.button("Word (.docx)", key=f"{key_prefix}_prep_docx", width="stretch"):
+            st.session_state[f"{key_prefix}_docx_bytes"] = build_testcase_docx_bytes(tc_obj)
+        docx_data = st.session_state.get(f"{key_prefix}_docx_bytes")
+        if docx_data:
+            st.download_button(
+                "Save Word (.docx)",
+                data=docx_data,
+                file_name=f"{safe_name}.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                key=f"{key_prefix}_save_docx",
+                width="stretch",
+                type="primary",
+            )
+
+        if st.button("PDF (.pdf)", key=f"{key_prefix}_prep_pdf", width="stretch"):
+            st.session_state[f"{key_prefix}_pdf_bytes"] = build_testcase_pdf_bytes(tc_obj)
+        pdf_data = st.session_state.get(f"{key_prefix}_pdf_bytes")
+        if pdf_data:
+            st.download_button(
+                "Save PDF (.pdf)",
+                data=pdf_data,
+                file_name=f"{safe_name}.pdf",
+                mime="application/pdf",
+                key=f"{key_prefix}_save_pdf",
+                width="stretch",
+                type="primary",
+            )
+
+        if st.button("Excel (.xlsx)", key=f"{key_prefix}_prep_xlsx", width="stretch"):
+            st.session_state[f"{key_prefix}_xlsx_bytes"] = build_testcase_excel_bytes(tc_obj)
+        xlsx_data = st.session_state.get(f"{key_prefix}_xlsx_bytes")
+        if xlsx_data:
+            st.download_button(
+                "Save Excel (.xlsx)",
+                data=xlsx_data,
+                file_name=f"{safe_name}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                key=f"{key_prefix}_save_xlsx",
+                width="stretch",
+                type="primary",
+            )
 
 
 @st.cache_resource
@@ -2082,7 +2140,7 @@ with tab_results:
 
         st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
 
-        for r in results:
+        for tc_idx, r in enumerate(results):
             badge_map = {
                 "PASS": ("Passed", "emerald", "#10b981"),
                 "FAIL": ("Failed", "rose", "#f43f5e"),
@@ -2096,6 +2154,8 @@ with tab_results:
                 r_c1, r_c2 = st.columns([4.5, 1.5], vertical_alignment="center")
                 with r_c1:
                     st.markdown(f"{b_html} &nbsp; <strong>Duration:</strong> <code>{r.duration_seconds}s</code>", unsafe_allow_html=True)
+                with r_c2:
+                    _render_testcase_download_popover(r, key_prefix=f"res_tc_{tc_idx}_{safe_export_filename(r.test_case)}")
 
                 if r.error:
                     st.error(f"Error: {r.error}")
@@ -2979,7 +3039,15 @@ with tab_history:
     elif selected_run_path and selected_tc_path:
         run_name = os.path.basename(selected_run_path)
         tc_name = os.path.basename(selected_tc_path)
-        st.caption(f"Run: `{run_name}` | Test case: `{tc_name}`")
+        h_tc_c1, h_tc_c2 = st.columns([4.5, 1.5], vertical_alignment="center")
+        with h_tc_c1:
+            st.caption(f"Run: `{run_name}` | Test case: `{tc_name}`")
+        with h_tc_c2:
+            _hist_tc_obj = build_testcase_result_from_folder(selected_tc_path)
+            _render_testcase_download_popover(
+                _hist_tc_obj,
+                key_prefix=f"hist_tc_{safe_export_filename(run_name)}_{safe_export_filename(tc_name)}",
+            )
 
         tc_log_p = os.path.join(selected_tc_path, "test_case.log")
         if os.path.exists(tc_log_p):
