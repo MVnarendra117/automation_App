@@ -21,10 +21,10 @@ RUN playwright install --with-deps chromium
 # Copy application source
 COPY . .
 
-# Ensure runtime directories exist
-RUN mkdir -p logs screenshots overrides
+# Ensure runtime directories exist (data/ holds isolated per-user sessions; mount Railway Volume at /app/data to persist)
+RUN mkdir -p logs screenshots overrides data/sessions
 
 EXPOSE 8501
 
 # Railway injects $PORT at runtime; bind to 0.0.0.0 for external routing
-CMD ["sh", "-c", "streamlit run ui/app.py --server.port=${PORT:-8501} --server.address=0.0.0.0 --server.headless=true --browser.gatherUsageStats=false"]
+CMD ["sh", "-c", "uvicorn web.server:app --host 0.0.0.0 --port ${PORT:-8501} --proxy-headers --forwarded-allow-ips='*'"]

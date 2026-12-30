@@ -7,5 +7,6 @@ __pycache__/
 *.log
 logs/
 screenshots/
+data/
 overrides/*.json
 !overrides/.gitkeep

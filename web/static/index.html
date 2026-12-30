@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PAW Automation Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Brand Bar -->
+    <header class="top-bar">
+      <div class="brand-wrap">
+        <div class="brand-mark">PA</div>
+        <div>
+          <div class="brand-title">PAW Automation Studio</div>
+          <div class="brand-sub">Isolated multi-user workspace · Zero core changes</div>
+        </div>
+      </div>
+      <div class="top-badges">
+        <span class="badge-clean badge-blue" id="workspace-badge">Private session</span>
+        <span class="badge-clean badge-neutral" id="capacity-badge">Server: 0 / 2 active</span>
+        <span class="badge-clean badge-emerald hidden" id="live-pill">
+          <span class="status-live-dot"></span> Running
+        </span>
+      </div>
+    </header>
+
+    <!-- 6 Tabs matching existing Streamlit console -->
+    <nav class="tab-bar" role="tablist">
+      <button class="tab-btn active" data-tab="upload">Upload</button>
+      <button class="tab-btn" data-tab="review">Review <span class="tab-count hidden" id="badge-review">0</span></button>
+      <button class="tab-btn" data-tab="run">Run <span class="tab-count live hidden" id="badge-run">LIVE</span></button>
+      <button class="tab-btn" data-tab="results">Results <span class="tab-count hidden" id="badge-results">0</span></button>
+      <button class="tab-btn" data-tab="logs">Logs</button>
+      <button class="tab-btn" data-tab="history">History</button>
+    </nav>
+
+    <!-- TAB 1: UPLOAD -->
+    <section class="tab-panel active" id="tab-upload">
+      <div class="section-header">
+        <div class="section-headline">Upload test matrix</div>
+        <div class="section-subheadline">Import your QA test workbook in .xlsx format. Test cases, step actions, parameters, and expected results are mapped automatically.</div>
+      </div>
+
+      <div class="dropzone" id="dropzone">
+        <input type="file" id="file-input" accept=".xlsx" class="hidden" />
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="17 8 12 3 7 8"/>
+          <line x1="12" y1="3" x2="12" y2="15"/>
+        </svg>
+        <div class="dropzone-title" id="dropzone-title">Click to choose or drag &amp; drop an Excel workbook (.xlsx)</div>
+        <div class="dropzone-sub" id="dropzone-sub">Uploaded workbooks are private to your browser session</div>
+      </div>
+
+      <div style="display:flex; gap:10px; align-items:center; margin-bottom:16px;">
+        <button class="btn btn-primary" id="btn-parse" disabled>Parse workbook</button>
+        <span class="muted" id="upload-status"></span>
+      </div>
+
+      <div id="upload-summary"></div>
+    </section>
+
+    <!-- TAB 2: REVIEW -->
+    <section class="tab-panel" id="tab-review">
+      <div class="section-header">
+        <div class="section-headline">Step mapping and suite configuration</div>
+        <div class="section-subheadline">Select test cases for execution and review automated step interpretations. Overrides apply only to your private session.</div>
+      </div>
+      <div id="review-content"></div>
+    </section>
+
+    <!-- TAB 3: RUN -->
+    <section class="tab-panel" id="tab-run">
+      <div class="section-header">
+        <div class="section-headline">Execution environment and runner</div>
+        <div class="section-subheadline">Configure target application credentials, browser runtime, and launch automated end-to-end execution.</div>
+      </div>
+      <div id="run-content"></div>
+    </section>
+
+    <!-- TAB 4: RESULTS -->
+    <section class="tab-panel" id="tab-results">
+      <div class="section-header">
+        <div class="section-headline">Execution results and artifacts</div>
+        <div class="section-subheadline">Review test outcomes, step-level diagnostics, failure screenshots, and export structured Excel and ZIP packages.</div>
+      </div>
+      <div id="results-content"></div>
+    </section>
+
+    <!-- TAB 5: LOGS -->
+    <section class="tab-panel" id="tab-logs">
+      <div class="section-header">
+        <div class="section-headline">Execution logs and failure backtracking</div>
+        <div class="section-subheadline">Correlate failure screenshots side by side with the pre-failure log trace and download full logs.</div>
+      </div>
+      <div id="logs-content"></div>
+    </section>
+
+    <!-- TAB 6: HISTORY -->
+    <section class="tab-panel" id="tab-history">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap;">
+        <div class="section-header">
+          <div class="section-headline">Execution history and storage explorer</div>
+          <div class="section-subheadline">Browse your private past test runs, inspect captured step screenshots, and manage disk storage.</div>
+        </div>
+        <button class="btn" id="btn-history-refresh">Refresh</button>
+      </div>
+      <div id="history-content"></div>
+    </section>
+  </div>
+
+  <!-- Image Zoom Lightbox -->
+  <div class="modal-backdrop" id="lightbox">
+    <button class="btn modal-close" id="lightbox-close">Close</button>
+    <img id="lightbox-img" src="" alt="Screenshot preview" />
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
