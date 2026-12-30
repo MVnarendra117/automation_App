@@ -1561,44 +1561,6 @@ with tab_run:
         if should_attach_runner and active_snap is not None:
             server_port = active_snap["server_port"]
             total = max(active_snap["total"], 1)
-            progress = st.progress(min(1.0, active_snap["completed"] / total))
-
-            stat_col, stop_col = st.columns([0.78, 0.22], vertical_alignment="center")
-            with stat_col:
-                status_area = st.empty()
-            with stop_col:
-                stop_area = st.empty()
-                if active_snap["running"]:
-                    stop_area.markdown(
-                        f"""
-                        <div style="display: flex; justify-content: flex-end; align-items: center; margin-top: 2px;">
-                            <button id="paw-stop-button" type="button" style="
-                                background: rgba(244, 63, 94, 0.12);
-                                color: #fb7185;
-                                border: 1px solid rgba(244, 63, 94, 0.35);
-                                padding: 8px 14px;
-                                font-family: 'Geist', sans-serif;
-                                font-size: 13px;
-                                font-weight: 600;
-                                border-radius: 8px;
-                                cursor: pointer;
-                                width: 100%;
-                                transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-                                display: flex;
-                                align-items: center;
-                                justify-content: center;
-                                gap: 6px;
-                            ">
-                                <span id="paw-stop-idle" style="display: inline-flex; align-items: center; gap: 6px;">
-                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
-                                    <span>Stop execution</span>
-                                </span>
-                                <span id="paw-stop-stopping" style="display: none;">Stopping...</span>
-                            </button>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
 
             def render_log_html(lines: list) -> str:
                 import html
@@ -1631,56 +1593,119 @@ with tab_run:
                 </div>
                 """
 
-            st.markdown(
-                """
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 10px; margin-bottom: 8px; padding: 0 2px;">
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                        <span style="font-weight: 600; font-size: 13px; color: #ffffff;">Live terminal output</span>
-                        <span class="badge-clean badge-emerald">
-                            <span class="status-live-dot"></span> LIVE
-                        </span>
+            _run_poll_secs = 1 if active_snap["running"] else None
+
+            @st.fragment(run_every=_run_poll_secs)
+            def _live_run_monitor() -> None:
+                cur_snap = bg_runner.snapshot() or active_snap
+                if not cur_snap:
+                    return
+                logs_cur = cur_snap["logs"]
+                st.session_state.execution_logs = list(logs_cur)
+                if cur_snap["results"]:
+                    st.session_state.results = list(cur_snap["results"])
+
+                st.progress(
+                    1.0 if (cur_snap["done"] and not cur_snap["stop_requested"]) else min(1.0, cur_snap["completed"] / total)
+                )
+
+                stat_col, stop_col = st.columns([0.78, 0.22], vertical_alignment="center")
+                if cur_snap["running"]:
+                    with stat_col:
+                        if cur_snap["last_case"]:
+                            last_st = cur_snap["last_status"]
+                            badge_var = "emerald" if last_st == "PASS" else ("amber" if last_st == "STOPPED" else "rose")
+                            st.markdown(
+                                f"<strong>Execution:</strong> {render_badge(last_st, badge_var, dot=True, dot_color='#10b981' if last_st=='PASS' else '#f43f5e')} "
+                                f"<code>{cur_snap['last_case']}</code> <span style='color:#9b9b9b;'>({cur_snap['completed']}/{total} completed — open Results tab to view finished cases live)</span>",
+                                unsafe_allow_html=True,
+                            )
+                        else:
+                            st.markdown(
+                                f"<strong>Execution:</strong> {render_badge('Running', 'blue', dot=True, dot_color='#3b82f6')} "
+                                f"<span style='color:#9b9b9b;'>({cur_snap['completed']}/{total} test cases completed)</span>",
+                                unsafe_allow_html=True,
+                            )
+                    with stop_col:
+                        if st.button("Stop execution", key="btn_stop_exec_server", width="stretch", disabled=bool(cur_snap.get("stop_requested"))):
+                            bg_runner.request_stop()
+                            st.warning("Stop signal sent — shutting down browser...")
+                elif cur_snap["done"]:
+                    results = cur_snap["results"]
+                    st.session_state.results = results
+                    st.session_state.execution_logs = list(cur_snap["logs"])
+                    st.session_state.log_file_path = cur_snap["log_file_path"]
+                    already_final = bool(cur_snap.get("ui_finalized"))
+                    if not already_final:
+                        bg_runner.mark_ui_finalized()
+                        _invalidate_history_cache()
+
+                    with stat_col:
+                        if cur_snap["error"]:
+                            st.error(f"Execution error: {cur_snap['error']}")
+                        elif cur_snap["stop_requested"] or any(r.status == "STOPPED" for r in results):
+                            st.warning(f"Testing stopped by user — {len(results)} test case(s) evaluated.")
+                        else:
+                            st.success(f"Suite execution complete — {len(results)} test case(s) executed. View Results.")
+                    with stop_col:
+                        if cur_snap["stop_requested"] or any(r.status == "STOPPED" for r in results):
+                            st.button("Execution stopped", key="btn_exec_stopped_lbl", disabled=True, width="stretch")
+
+                st.markdown(
+                    """
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 10px; margin-bottom: 8px; padding: 0 2px;">
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span style="font-weight: 600; font-size: 13px; color: #ffffff;">Live terminal output</span>
+                            <span class="badge-clean badge-emerald">
+                                <span class="status-live-dot"></span> LIVE
+                            </span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 10px;">
+                            <button id="paw-autoscroll-chk" type="button" role="checkbox" aria-checked="true"
+                                    style="display: inline-flex; align-items: center; gap: 6px; background: transparent; border: none; padding: 2px 4px; font-size: 12px; color: #e4e4e7; font-weight: 500; cursor: pointer; user-select: none;">
+                                <span id="paw-autoscroll-box" style="display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 3px; background: #3b82f6; border: 1px solid #3b82f6; color: #ffffff; font-size: 10px; font-weight: 700; line-height: 1;"><span id="paw-autoscroll-tick">&#10003;</span></span>
+                                <span>Auto-scroll</span>
+                            </button>
+                            <button id="paw-jump-bottom-btn" type="button"
+                                    style="
+                                        background: #181818;
+                                        color: #f4f4f5;
+                                        border: 1px solid #272727;
+                                        border-radius: 6px;
+                                        padding: 4px 10px;
+                                        font-size: 12px;
+                                        font-weight: 500;
+                                        cursor: pointer;
+                                        transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+                                    ">
+                                Bottom
+                            </button>
+                            <button id="paw-copy-logs-btn" type="button"
+                                    style="
+                                        background: #181818;
+                                        color: #f4f4f5;
+                                        border: 1px solid #272727;
+                                        border-radius: 6px;
+                                        padding: 4px 10px;
+                                        font-size: 12px;
+                                        font-weight: 500;
+                                        cursor: pointer;
+                                        transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+                                    ">
+                                <span id="paw-copy-idle" style="display: inline;">Copy</span>
+                                <span id="paw-copy-done" style="display: none;">Copied</span>
+                            </button>
+                        </div>
                     </div>
-                    <div style="display: flex; align-items: center; gap: 10px;">
-                        <button id="paw-autoscroll-chk" type="button" role="checkbox" aria-checked="true"
-                                style="display: inline-flex; align-items: center; gap: 6px; background: transparent; border: none; padding: 2px 4px; font-size: 12px; color: #e4e4e7; font-weight: 500; cursor: pointer; user-select: none;">
-                            <span id="paw-autoscroll-box" style="display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 3px; background: #3b82f6; border: 1px solid #3b82f6; color: #ffffff; font-size: 10px; font-weight: 700; line-height: 1;"><span id="paw-autoscroll-tick">&#10003;</span></span>
-                            <span>Auto-scroll</span>
-                        </button>
-                        <button id="paw-jump-bottom-btn" type="button"
-                                style="
-                                    background: #181818;
-                                    color: #f4f4f5;
-                                    border: 1px solid #272727;
-                                    border-radius: 6px;
-                                    padding: 4px 10px;
-                                    font-size: 12px;
-                                    font-weight: 500;
-                                    cursor: pointer;
-                                    transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-                                ">
-                            Bottom
-                        </button>
-                        <button id="paw-copy-logs-btn" type="button"
-                                style="
-                                    background: #181818;
-                                    color: #f4f4f5;
-                                    border: 1px solid #272727;
-                                    border-radius: 6px;
-                                    padding: 4px 10px;
-                                    font-size: 12px;
-                                    font-weight: 500;
-                                    cursor: pointer;
-                                    transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-                                ">
-                            <span id="paw-copy-idle" style="display: inline;">Copy</span>
-                            <span id="paw-copy-done" style="display: none;">Copied</span>
-                        </button>
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            log_box = st.empty()
+                    """,
+                    unsafe_allow_html=True,
+                )
+                st.markdown(render_log_html(logs_cur), unsafe_allow_html=True)
+
+                if cur_snap["done"] and not bool(cur_snap.get("ui_finalized")):
+                    st.rerun(scope="app")
+
+            _live_run_monitor()
             components.html(
                 f"""
                 <script>
@@ -1927,88 +1952,6 @@ with tab_run:
                 """,
                 height=0,
             )
-
-            _run_poll_secs = 1 if active_snap["running"] else None
-
-            @st.fragment(run_every=_run_poll_secs)
-            def _live_run_monitor() -> None:
-                cur_snap = bg_runner.snapshot() or active_snap
-                if not cur_snap:
-                    return
-                logs_cur = cur_snap["logs"]
-                st.session_state.execution_logs = list(logs_cur)
-                if cur_snap["results"]:
-                    st.session_state.results = list(cur_snap["results"])
-
-                progress.progress(
-                    1.0 if (cur_snap["done"] and not cur_snap["stop_requested"]) else min(1.0, cur_snap["completed"] / total)
-                )
-                log_box.markdown(render_log_html(logs_cur), unsafe_allow_html=True)
-
-                if cur_snap["running"]:
-                    if cur_snap["last_case"]:
-                        last_st = cur_snap["last_status"]
-                        badge_var = "emerald" if last_st == "PASS" else ("amber" if last_st == "STOPPED" else "rose")
-                        status_area.markdown(
-                            f"<strong>Execution:</strong> {render_badge(last_st, badge_var, dot=True, dot_color='#10b981' if last_st=='PASS' else '#f43f5e')} "
-                            f"<code>{cur_snap['last_case']}</code> <span style='color:#9b9b9b;'>({cur_snap['completed']}/{total} completed — open Results tab to view finished cases live)</span>",
-                            unsafe_allow_html=True,
-                        )
-                    else:
-                        status_area.markdown(
-                            f"<strong>Execution:</strong> {render_badge('Running', 'blue', dot=True, dot_color='#3b82f6')} "
-                            f"<span style='color:#9b9b9b;'>({cur_snap['completed']}/{total} test cases completed)</span>",
-                            unsafe_allow_html=True,
-                        )
-                    return
-
-                if cur_snap["done"]:
-                    results = cur_snap["results"]
-                    st.session_state.results = results
-                    st.session_state.execution_logs = list(cur_snap["logs"])
-                    st.session_state.log_file_path = cur_snap["log_file_path"]
-                    already_final = bool(cur_snap.get("ui_finalized"))
-                    if not already_final:
-                        bg_runner.mark_ui_finalized()
-                        _invalidate_history_cache()
-
-                    if cur_snap["error"]:
-                        status_area.error(f"Execution error: {cur_snap['error']}")
-                        st.error(f"Execution error: {cur_snap['error']}")
-                        stop_area.empty()
-                    elif cur_snap["stop_requested"] or any(r.status == "STOPPED" for r in results):
-                        status_area.warning(f"Testing stopped by user — {len(results)} test case(s) evaluated.")
-                        stop_area.markdown(
-                            """
-                            <div style="display: flex; justify-content: flex-end; align-items: center; margin-top: 2px;">
-                                <button type="button" disabled style="
-                                    background: #181818;
-                                    color: #9b9b9b;
-                                    border: 1px solid #272727;
-                                    padding: 8px 14px;
-                                    font-size: 13px;
-                                    font-weight: 500;
-                                    border-radius: 8px;
-                                    width: 100%;
-                                    cursor: not-allowed;
-                                    display: flex;
-                                    align-items: center;
-                                    justify-content: center;
-                                ">
-                                    Execution stopped
-                                </button>
-                            </div>
-                            """,
-                            unsafe_allow_html=True,
-                        )
-                    else:
-                        status_area.success(f"Suite execution complete — {len(results)} test case(s) executed. View Results.")
-                        stop_area.empty()
-
-                    if not already_final:
-                        st.rerun()
-
-            _live_run_monitor()
 
 # ==============================================================================
 # TAB 4: RESULTS
