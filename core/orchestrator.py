@@ -236,6 +236,8 @@ def run_test_suite(
     on_log: Callable[[str], None] | None = None,
     browser_channel: str = "msedge",
     stop_checker: Callable[[], bool] | None = None,
+    session_key: str = "default",
+    run_stamp_suffix: str = "",
 ) -> list[TestCaseResult]:
     profile = load_profile(app_profile)
     if auth_timeout_seconds:
@@ -259,6 +261,8 @@ def run_test_suite(
     results: list[TestCaseResult] = []
 
     run_stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    if run_stamp_suffix:
+        run_stamp = f"{run_stamp}_{run_stamp_suffix}"
     base_run_dir = os.path.join(screenshot_dir, f"run_{run_stamp}")
     os.makedirs(base_run_dir, exist_ok=True)
     suite_log_path = os.path.join(base_run_dir, "execution.log")
@@ -359,6 +363,7 @@ def run_test_suite(
                                         user_dir=temp_user_dir,
                                         port=cdp_port,
                                         browser_channel=channel_norm,
+                                        session_key=session_key,
                                     )
                                     b_name = "Microsoft Edge (InPrivate)" if channel_norm == "msedge" else "Google Chrome (Incognito)"
                                     if on_log:
@@ -531,7 +536,7 @@ def run_test_suite(
                     browser.close()
                 except Exception:
                     pass
-            terminate_active_browser()
+            terminate_active_browser(session_key=session_key)
             if fallback_user_dir and os.path.exists(fallback_user_dir):
                 shutil.rmtree(fallback_user_dir, ignore_errors=True)
 
@@ -543,14 +548,69 @@ def run_test_suite(
     return results
 
 
+_MAX_CONCURRENT_RUNS = max(1, int(os.environ.get("MAX_CONCURRENT_RUNS", "2")))
+_QUEUE_LOCK = threading.Lock()
+_ACTIVE_RUN_IDS: list[str] = []
+_WAIT_QUEUE: list[str] = []
+
+
+def _acquire_run_slot(
+    run_id: str,
+    stop_fn: Callable[[], bool],
+    on_queued: Callable[[], None] | None = None,
+) -> bool:
+    """Blocks until a browser execution slot opens or stop_fn() returns True."""
+    import time as _time
+    must_wait = False
+    with _QUEUE_LOCK:
+        if run_id not in _WAIT_QUEUE and run_id not in _ACTIVE_RUN_IDS:
+            _WAIT_QUEUE.append(run_id)
+        if len(_ACTIVE_RUN_IDS) < _MAX_CONCURRENT_RUNS and _WAIT_QUEUE and _WAIT_QUEUE[0] == run_id:
+            _WAIT_QUEUE.pop(0)
+            _ACTIVE_RUN_IDS.append(run_id)
+            return True
+        must_wait = True
+    if must_wait and on_queued:
+        on_queued()
+    while True:
+        if stop_fn():
+            with _QUEUE_LOCK:
+                if run_id in _WAIT_QUEUE:
+                    _WAIT_QUEUE.remove(run_id)
+            return False
+        with _QUEUE_LOCK:
+            if len(_ACTIVE_RUN_IDS) < _MAX_CONCURRENT_RUNS and _WAIT_QUEUE and _WAIT_QUEUE[0] == run_id:
+                _WAIT_QUEUE.pop(0)
+                _ACTIVE_RUN_IDS.append(run_id)
+                return True
+        _time.sleep(0.4)
+
+
+def _release_run_slot(run_id: str) -> None:
+    with _QUEUE_LOCK:
+        if run_id in _ACTIVE_RUN_IDS:
+            _ACTIVE_RUN_IDS.remove(run_id)
+        if run_id in _WAIT_QUEUE:
+            _WAIT_QUEUE.remove(run_id)
+
+
+def _get_queue_position(run_id: str) -> int:
+    with _QUEUE_LOCK:
+        if run_id in _WAIT_QUEUE:
+            return _WAIT_QUEUE.index(run_id) + 1
+        return 0
+
+
 class BackgroundSuiteRunner:
     """Runs `run_test_suite` on a dedicated background worker thread decoupled from
     Streamlit's WebSocket / ScriptRunner lifecycle so executions keep running even when
     the browser tab is backgrounded, throttled, or temporarily disconnected, stopping
     only on completion, explicit user Stop, or OS sleep/shutdown.
+    Each browser session gets its own isolated BackgroundSuiteRunner instance.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, session_id: str = "default") -> None:
+        self._session_id = session_id or "default"
         self._lock = threading.Lock()
         self._job: dict | None = None
 
@@ -587,7 +647,7 @@ class BackgroundSuiteRunner:
             except Exception:
                 pass
         try:
-            terminate_active_browser()
+            terminate_active_browser(session_key=self._session_id)
         except Exception:
             pass
 
@@ -595,10 +655,14 @@ class BackgroundSuiteRunner:
         with self._lock:
             if not self._job:
                 return None
+            job_id = self._job["job_id"]
+            is_queued = bool(self._job.get("queued"))
             return {
-                "job_id": self._job["job_id"],
+                "job_id": job_id,
                 "running": self._job["running"],
                 "done": self._job["done"],
+                "queued": is_queued,
+                "queue_position": _get_queue_position(job_id) if is_queued else 0,
                 "stop_requested": self._job["stop_requested"],
                 "error": self._job["error"],
                 "total": self._job["total"],
@@ -631,16 +695,15 @@ class BackgroundSuiteRunner:
             if self._job and self._job.get("running"):
                 return self.snapshot()  # pragma: no cover
 
+        import uuid as _uuid
         os.makedirs("logs", exist_ok=True)
-        run_id = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        run_suffix = _uuid.uuid4().hex[:6]
+        run_id = f"{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}_{run_suffix}"
         log_file_path = os.path.abspath(os.path.join("logs", f"execution_{run_id}.log"))
-        latest_log_path = os.path.abspath(os.path.join("logs", "latest_execution.log"))
         try:
             init_hdr = f"=== Live Execution Run Started: {run_id} ===\n"
             with open(log_file_path, "w", encoding="utf-8") as f_l:
                 f_l.write(init_hdr)
-            with open(latest_log_path, "w", encoding="utf-8") as f_lat:
-                f_lat.write(init_hdr)
         except Exception:
             pass
 
@@ -691,6 +754,7 @@ class BackgroundSuiteRunner:
             "job_id": run_id,
             "running": True,
             "done": False,
+            "queued": False,
             "stop_requested": False,
             "flag_file": flag_file,
             "error": None,
@@ -700,7 +764,6 @@ class BackgroundSuiteRunner:
             "last_status": "",
             "logs": [],
             "log_file_path": log_file_path,
-            "latest_log_path": latest_log_path,
             "results": [],
             "server_port": server_port,
             "results_synced": False,
@@ -722,12 +785,11 @@ class BackgroundSuiteRunner:
             line = f"[{now_str}] {safe_msg}"
             with self._lock:
                 job["logs"].append(line)
-            for p_log in (log_file_path, latest_log_path):
-                try:
-                    with open(p_log, "a", encoding="utf-8") as lf:
-                        lf.write(line + "\n")
-                except Exception:
-                    pass
+            try:
+                with open(log_file_path, "a", encoding="utf-8") as lf:
+                    lf.write(line + "\n")
+            except Exception:
+                pass
 
         def on_progress(name: str, status: str) -> None:
             with self._lock:
@@ -742,7 +804,20 @@ class BackgroundSuiteRunner:
         on_log("Ready to execute test suite.")
 
         def _worker() -> None:
+            slot_acquired = False
             try:
+                def _mark_queued() -> None:
+                    with self._lock:
+                        job["queued"] = True
+                    on_log(f"⏳ All browser slots busy (max {_MAX_CONCURRENT_RUNS} concurrent). Waiting in private queue...")
+
+                slot_acquired = _acquire_run_slot(run_id, is_stop, on_queued=_mark_queued)
+                with self._lock:
+                    job["queued"] = False
+                if not slot_acquired:
+                    on_log("🛑 Execution cancelled while waiting in queue.")
+                    return
+
                 res = run_test_suite(
                     excel_path=excel_path,
                     app_profile=app_profile,
@@ -758,6 +833,8 @@ class BackgroundSuiteRunner:
                     test_cases=test_cases,
                     on_log=on_log,
                     stop_checker=is_stop,
+                    session_key=self._session_id,
+                    run_stamp_suffix=run_suffix,
                 )
                 with self._lock:
                     if len(res) >= len(job["results"]):
@@ -767,8 +844,9 @@ class BackgroundSuiteRunner:
                 with self._lock:
                     job["error"] = str(exc)
             finally:
+                _release_run_slot(run_id)
                 try:
-                    terminate_active_browser()
+                    terminate_active_browser(session_key=self._session_id)
                 except Exception:
                     pass
                 try:
@@ -782,6 +860,7 @@ class BackgroundSuiteRunner:
                     except Exception:
                         pass
                 with self._lock:
+                    job["queued"] = False
                     job["running"] = False
                     job["done"] = True
 

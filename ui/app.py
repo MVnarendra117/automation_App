@@ -26,8 +26,8 @@ import core.web_executor
 import core.step_runner
 import core.orchestrator
 
-_active_bg_runner = sys.modules.get("_paw_bg_runner_singleton")
-if not (_active_bg_runner is not None and _active_bg_runner.is_running()):
+_active_runners = sys.modules.get("_paw_bg_runners_by_session")
+if not (isinstance(_active_runners, dict) and any(r.is_running() for r in _active_runners.values())):
     importlib.reload(core.interpreter)
     importlib.reload(core.web_executor)
     importlib.reload(core.step_runner)
@@ -120,16 +120,28 @@ def _render_testcase_download_popover(tc_obj, key_prefix: str, label: str = "Dow
 
 
 @st.cache_resource
-def _get_bg_runner() -> BackgroundSuiteRunner:
-    inst = sys.modules.get("_paw_bg_runner_singleton")
-    if inst is None:
-        inst = BackgroundSuiteRunner()
-        sys.modules["_paw_bg_runner_singleton"] = inst
-    return inst
+def _get_runner_registry() -> dict[str, BackgroundSuiteRunner]:
+    reg = sys.modules.get("_paw_bg_runners_by_session")
+    if not isinstance(reg, dict):
+        reg = {}
+        sys.modules["_paw_bg_runners_by_session"] = reg
+    return reg
 
 
-bg_runner = _get_bg_runner()
-sys.modules["_paw_bg_runner_singleton"] = bg_runner
+def _get_session_bg_runner() -> BackgroundSuiteRunner:
+    sid = st.session_state.get("_paw_session_id")
+    if not sid:
+        sid = uuid.uuid4().hex[:12]
+        st.session_state["_paw_session_id"] = sid
+    reg = _get_runner_registry()
+    runner = reg.get(sid)
+    if runner is None:
+        runner = BackgroundSuiteRunner(session_id=sid)
+        reg[sid] = runner
+    return runner
+
+
+bg_runner = _get_session_bg_runner()
 from core.history_manager import (
     load_history_overview,
     get_test_case_folders,
@@ -2030,6 +2042,7 @@ with tab_run:
             last_log_count = -1
             last_completed = -1
             last_result_count = -1
+            was_queued = False
             try:
                 while True:
                     cur_snap = bg_runner.snapshot()
@@ -2045,7 +2058,15 @@ with tab_run:
                         last_result_count = len(results_cur)
                         st.session_state.results = list(results_cur)
                         _render_live_results_into_tab(results_cur, total)
-                    if cur_snap["completed"] != last_completed:
+                    if cur_snap.get("queued"):
+                        was_queued = True
+                        q_pos = cur_snap.get("queue_position") or 1
+                        status_area.markdown(
+                            f"<strong>Execution:</strong> {render_badge(f'Queued (#{q_pos})', 'amber', dot=True, dot_color='#f59e0b')} <span style='color:#9b9b9b;'>Waiting for a free browser slot...</span>",
+                            unsafe_allow_html=True,
+                        )
+                    elif was_queued or cur_snap["completed"] != last_completed:
+                        was_queued = False
                         last_completed = cur_snap["completed"]
                         progress.progress(min(1.0, cur_snap["completed"] / total))
                         if cur_snap["last_case"]:
@@ -2053,6 +2074,11 @@ with tab_run:
                             badge_var = "emerald" if last_st == "PASS" else ("amber" if last_st == "STOPPED" else "rose")
                             status_area.markdown(
                                 f"<strong>Execution:</strong> {render_badge(last_st, badge_var, dot=True, dot_color='#10b981' if last_st=='PASS' else '#f43f5e')} <code>{cur_snap['last_case']}</code> <span style='color:#9b9b9b;'>({cur_snap['completed']}/{total} completed — live results available in Results tab)</span>",
+                                unsafe_allow_html=True,
+                            )
+                        else:
+                            status_area.markdown(
+                                f"<strong>Execution:</strong> {render_badge('Running', 'blue', dot=True, dot_color='#3b82f6')} <span style='color:#9b9b9b;'>({cur_snap['completed']}/{total} test cases completed)</span>",
                                 unsafe_allow_html=True,
                             )
                     if not cur_snap["running"]:
@@ -2312,9 +2338,6 @@ with tab_logs:
     results = st.session_state.get("results")
     exec_logs = st.session_state.get("execution_logs") or []
     log_file_path = st.session_state.get("log_file_path")
-    if not log_file_path or not os.path.exists(log_file_path):
-        if os.path.exists(os.path.join("logs", "latest_execution.log")):
-            log_file_path = os.path.abspath(os.path.join("logs", "latest_execution.log"))
 
     if not results and not exec_logs and (not log_file_path or not os.path.exists(log_file_path)):
         st.info("No test execution logs available yet. Run your test suite in the Run tab to generate execution traces and screenshots.")
