@@ -1875,8 +1875,76 @@ with tab_run:
                 unsafe_allow_html=True,
             )
 
+            with tab_results:
+                live_results_slot = st.empty()
+
+            def _render_live_results_into_tab(live_results: list, total_cases: int) -> None:
+                with live_results_slot.container():
+                    st.info(
+                        f"Live results — {len(live_results)} of {total_cases} test case(s) completed. "
+                        "Remaining test cases are still running and will appear here automatically as each one finishes."
+                    )
+                    if not live_results:
+                        return
+                    l_passed = sum(1 for item in live_results if item.status == "PASS")
+                    l_failed = sum(1 for item in live_results if item.status == "FAIL")
+                    l_stopped = sum(1 for item in live_results if item.status == "STOPPED")
+                    l_skipped = sum(1 for item in live_results if item.status == "SKIPPED")
+                    render_pass_rate_bar(l_passed, len(live_results))
+                    if l_stopped:
+                        lc1, lc2, lc3, lc4 = st.columns(4)
+                        lc1.metric("Passed", l_passed)
+                        lc2.metric("Failed", l_failed)
+                        lc3.metric("Stopped", l_stopped)
+                        lc4.metric("Skipped", l_skipped)
+                    else:
+                        lc1, lc2, lc3 = st.columns(3)
+                        lc1.metric("Passed", l_passed)
+                        lc2.metric("Failed", l_failed)
+                        lc3.metric("Skipped", l_skipped)
+                    st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+
+                    l_badge_map = {
+                        "PASS": ("Passed", "emerald", "#10b981"),
+                        "FAIL": ("Failed", "rose", "#f43f5e"),
+                        "SKIPPED": ("Skipped", "neutral", "#9b9b9b"),
+                        "STOPPED": ("Stopped", "amber", "#f59e0b"),
+                    }
+                    for lr in live_results:
+                        l_lbl, l_var, l_dot = l_badge_map.get(lr.status, (lr.status, "neutral", "#9b9b9b"))
+                        l_html = render_badge(l_lbl, l_var, dot=True, dot_color=l_dot)
+                        with st.expander(f"{lr.test_case} — {l_lbl} ({lr.duration_seconds}s)", expanded=(lr.status in ("FAIL", "STOPPED"))):
+                            st.markdown(f"{l_html} &nbsp; <strong>Duration:</strong> <code>{lr.duration_seconds}s</code>", unsafe_allow_html=True)
+                            if lr.error:
+                                st.error(f"Error: {lr.error}")
+                            st.markdown("<div style='border-top: 1px solid #272727; margin: 10px 0;'></div>", unsafe_allow_html=True)
+                            st.markdown("<strong>Step execution breakdown</strong>", unsafe_allow_html=True)
+                            for lstep in lr.step_results:
+                                ls_ok = lstep.status in ("OK", "PASS")
+                                ls_badge = render_badge("PASS", "emerald") if ls_ok else (render_badge("FAIL", "rose") if lstep.status == "FAIL" else render_badge("SKIP", "neutral"))
+                                lstep_desc = lstep.raw_text if getattr(lstep, "raw_text", None) else (f"{lstep.target}" if getattr(lstep, "target", None) else lstep.action_type)
+                                ltier_badge = f" &nbsp;{render_badge(lstep.locator_tier_used, 'blue')}" if lstep.locator_tier_used else ""
+                                laction_tag = render_badge(lstep.action_type, "neutral")
+                                st.markdown(
+                                    f"<div style='margin-top: 6px; margin-bottom: 2px;'>"
+                                    f"<strong>Step {lstep.step_no}</strong>: {lstep_desc} &nbsp; {laction_tag} &nbsp; {ls_badge}{ltier_badge}"
+                                    f"</div>"
+                                    + (f"<div style='margin-left: 16px; font-size: 12px; color: #9b9b9b; font-family: monospace;'>↳ {lstep.detail}</div>" if lstep.detail else ""),
+                                    unsafe_allow_html=True,
+                                )
+                                if lstep.screenshot_path and os.path.exists(lstep.screenshot_path):
+                                    l_img_col, _ = st.columns([1.5, 1])
+                                    with l_img_col:
+                                        st.image(
+                                            _preview_image(lstep.screenshot_path, max_width=760),
+                                            caption=f"Step {lstep.step_no}: {lstep_desc} [{lstep.action_type}]",
+                                            width='stretch',
+                                        )
+                                st.markdown("<div style='height: 4px;'></div>", unsafe_allow_html=True)
+
             last_log_count = -1
             last_completed = -1
+            last_result_count = -1
             try:
                 while True:
                     cur_snap = bg_runner.snapshot()
@@ -1887,6 +1955,11 @@ with tab_run:
                         last_log_count = len(logs_cur)
                         st.session_state.execution_logs = logs_cur
                         log_box.markdown(render_log_html(logs_cur), unsafe_allow_html=True)
+                    results_cur = cur_snap["results"]
+                    if len(results_cur) != last_result_count:
+                        last_result_count = len(results_cur)
+                        st.session_state.results = list(results_cur)
+                        _render_live_results_into_tab(results_cur, total)
                     if cur_snap["completed"] != last_completed:
                         last_completed = cur_snap["completed"]
                         progress.progress(min(1.0, cur_snap["completed"] / total))
@@ -1894,7 +1967,7 @@ with tab_run:
                             last_st = cur_snap["last_status"]
                             badge_var = "emerald" if last_st == "PASS" else ("amber" if last_st == "STOPPED" else "rose")
                             status_area.markdown(
-                                f"<strong>Execution:</strong> {render_badge(last_st, badge_var, dot=True, dot_color='#10b981' if last_st=='PASS' else '#f43f5e')} <code>{cur_snap['last_case']}</code> <span style='color:#9b9b9b;'>({cur_snap['completed']}/{total} completed)</span>",
+                                f"<strong>Execution:</strong> {render_badge(last_st, badge_var, dot=True, dot_color='#10b981' if last_st=='PASS' else '#f43f5e')} <code>{cur_snap['last_case']}</code> <span style='color:#9b9b9b;'>({cur_snap['completed']}/{total} completed — live results available in Results tab)</span>",
                                 unsafe_allow_html=True,
                             )
                     if not cur_snap["running"]:
@@ -1906,6 +1979,11 @@ with tab_run:
                 # exit ONLY the UI polling loop while the background worker thread continues uninterrupted.
                 if not isinstance(ui_exc, Exception):
                     raise
+            finally:
+                try:
+                    live_results_slot.empty()
+                except Exception:
+                    pass
 
             final_snap = bg_runner.snapshot() or active_snap
             if final_snap and final_snap["done"]:

@@ -228,6 +228,7 @@ def run_test_suite(
     show_browser: bool = False,
     screenshot_dir: str = "screenshots",
     on_progress: Callable[[str, str], None] | None = None,
+    on_result: Callable[[TestCaseResult], None] | None = None,
     auth_timeout_seconds: int = 60,
     process_timeout_minutes: int = 200,
     test_cases: list[TestCase] | None = None,
@@ -508,6 +509,11 @@ def run_test_suite(
                     )
                     result = run_test_case(tc, ctx, is_subsequent=(tc_idx > 0))
                 results.append(result)
+                if on_result:
+                    try:
+                        on_result(result)
+                    except Exception:
+                        pass
                 if on_progress:
                     on_progress(tc.name, result.status)
 
@@ -729,6 +735,10 @@ class BackgroundSuiteRunner:
                 job["last_case"] = name
                 job["last_status"] = status
 
+        def on_result(res_item: TestCaseResult) -> None:
+            with self._lock:
+                job["results"].append(res_item)
+
         on_log("Ready to execute test suite.")
 
         def _worker() -> None:
@@ -742,6 +752,7 @@ class BackgroundSuiteRunner:
                     show_browser=show_browser,
                     browser_channel=browser_channel,
                     on_progress=on_progress,
+                    on_result=on_result,
                     auth_timeout_seconds=auth_timeout_seconds,
                     process_timeout_minutes=process_timeout_minutes,
                     test_cases=test_cases,
@@ -749,7 +760,8 @@ class BackgroundSuiteRunner:
                     stop_checker=is_stop,
                 )
                 with self._lock:
-                    job["results"] = res
+                    if len(res) >= len(job["results"]):
+                        job["results"] = res
             except Exception as exc:
                 on_log(f"Execution error: {exc}")
                 with self._lock:
