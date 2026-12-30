@@ -1159,41 +1159,41 @@ def navigate(page: Page, path: str, profile: dict) -> None:
                         found_el = None
                         clean_seg = re.sub(r"^(?:run|click|open|select)\s+", "", segment, flags=re.I).strip()
 
-                    # 1. Try expand/double-click on previous segment if available
-                    if prev_element is not None:
-                        logger.info(
-                            "Segment %r not found; attempting expand/double-click on previous segment %r",
-                            segment, segments[i - 1],
-                        )
-                        _try_expand_or_double_click(page, prev_element, settle_ms)
-                        try:
-                            found_el, tier = loc.resolve(page, segment, profile, timeout_ms=1000)
-                        except Exception:
-                            if clean_seg and clean_seg != segment:
-                                try:
-                                    found_el, tier = loc.resolve(page, clean_seg, profile, timeout_ms=1000)
-                                except Exception:
-                                    pass
+                        # 1. Try expand/double-click on previous segment if available
+                        if prev_element is not None:
+                            logger.info(
+                                "Segment %r not found; attempting expand/double-click on previous segment %r",
+                                segment, segments[i - 1],
+                            )
+                            _try_expand_or_double_click(page, prev_element, settle_ms)
+                            try:
+                                found_el, tier = loc.resolve(page, segment, profile, timeout_ms=1000)
+                            except Exception:
+                                if clean_seg and clean_seg != segment:
+                                    try:
+                                        found_el, tier = loc.resolve(page, clean_seg, profile, timeout_ms=1000)
+                                    except Exception:
+                                        pass
 
-                    # 2. Scroll natively with Playwright (scroll_into_view_if_needed + adaptive virtual scroll)
-                    if found_el is None:
-                        logger.info("Segment %r not visible; scrolling via Playwright to locate it...", segment)
-                        alt_seg = clean_seg if (clean_seg and clean_seg != segment) else None
-                        resolved = _resolve_with_playwright_scroll(page, segment, profile, alt_target=alt_seg, timeout_ms=800)
-                        if resolved is not None:
-                            found_el, tier = resolved
+                        # 2. Scroll natively with Playwright (scroll_into_view_if_needed + adaptive virtual scroll)
+                        if found_el is None:
+                            logger.info("Segment %r not visible; scrolling via Playwright to locate it...", segment)
+                            alt_seg = clean_seg if (clean_seg and clean_seg != segment) else None
+                            resolved = _resolve_with_playwright_scroll(page, segment, profile, alt_target=alt_seg, timeout_ms=800)
+                            if resolved is not None:
+                                found_el, tier = resolved
 
-                    # 3. If still not found and clean_seg exists, try full-timeout direct resolve
-                    if found_el is None and clean_seg and clean_seg != segment:
-                        try:
-                            found_el, tier = loc.resolve(page, clean_seg, profile, timeout_ms)
-                        except Exception:
-                            pass
+                        # 3. If still not found and clean_seg exists, try full-timeout direct resolve
+                        if found_el is None and clean_seg and clean_seg != segment:
+                            try:
+                                found_el, tier = loc.resolve(page, clean_seg, profile, timeout_ms)
+                            except Exception:
+                                pass
 
-                    if found_el is not None:
-                        element = found_el
-                    else:
-                        raise exc
+                        if found_el is not None:
+                            element = found_el
+                        else:
+                            raise exc
 
                 # Scroll into view if needed before clicking
                 try:
@@ -2318,7 +2318,7 @@ def _find_visible_tab_now(
     for nv in name_variants:
         try:
             tab = root.get_by_role("tab", name=nv, exact=True).first
-            if hasattr(tab, "is_visible") and tab.is_visible(timeout=200) is True and _is_tab_clickable_in_strip(root, tab):
+            if hasattr(tab, "is_visible") and tab.is_visible(timeout=80) is True and _is_tab_clickable_in_strip(root, tab):
                 return _click_tab_element(click_wait_target, tab, "sheet_tab_role", nv, settle_ms)
         except Exception:
             pass
@@ -2328,7 +2328,7 @@ def _find_visible_tab_now(
                 "[role='tab'], .ba-common-tabList__innerContainer [role='tab'], "
                 ".bx--tabs__nav-item, .bx--tabs__nav-link, .pa--tab, .sheet-tab"
             ).filter(has_text=re.compile(rf"^\s*{re.escape(nv)}\s*$", re.IGNORECASE)).first
-            if hasattr(tab_cand, "is_visible") and tab_cand.is_visible(timeout=200) is True and _is_tab_clickable_in_strip(root, tab_cand):
+            if hasattr(tab_cand, "is_visible") and tab_cand.is_visible(timeout=80) is True and _is_tab_clickable_in_strip(root, tab_cand):
                 return _click_tab_element(click_wait_target, tab_cand, "sheet_tab_regex", nv, settle_ms)
         except Exception:
             pass
@@ -2365,7 +2365,7 @@ def _find_visible_tab_now(
             count = candidates.count() if hasattr(candidates, "count") else (1 if hasattr(candidates, "is_visible") else 0)
             for i in range(min(count, 5)):
                 tab = candidates.nth(i) if hasattr(candidates, "nth") else candidates
-                if hasattr(tab, "is_visible") and tab.is_visible(timeout=200) is True and _is_tab_clickable_in_strip(root, tab):
+                if hasattr(tab, "is_visible") and tab.is_visible(timeout=80) is True and _is_tab_clickable_in_strip(root, tab):
                     return _click_tab_element(click_wait_target, tab, "sheet_tab_exact", clean_name, settle_ms)
         except Exception:
             continue
@@ -2392,7 +2392,7 @@ def _find_visible_tab_now(
                 count = candidates.count() if hasattr(candidates, "count") else (1 if hasattr(candidates, "is_visible") else 0)
                 for i in range(min(count, 5)):
                     tab = candidates.nth(i) if hasattr(candidates, "nth") else candidates
-                    if hasattr(tab, "is_visible") and tab.is_visible(timeout=200) is True and _is_tab_clickable_in_strip(root, tab):
+                    if hasattr(tab, "is_visible") and tab.is_visible(timeout=80) is True and _is_tab_clickable_in_strip(root, tab):
                         return _click_tab_element(click_wait_target, tab, "sheet_tab_fallback", clean_name, settle_ms)
             except Exception:
                 continue
@@ -2461,7 +2461,7 @@ def _get_tabstrip_signature(root) -> str:
 
 
 def _wait_tabstrip_settle(page: Page, root, sig_before: str) -> str:
-    for wait_ms in (350, 350, 350, 400, 400):
+    for wait_ms in (200, 180, 180, 200):
         try:
             page.wait_for_timeout(wait_ms)
         except Exception:
@@ -2532,7 +2532,13 @@ def _click_tab_chevron(page: Page, root, chev, direction: str, sig_before: str) 
     return True, sig_after
 
 
-def _find_and_click_tab(page: Page, target: str, settle_ms: int = 5000, profile: dict | None = None) -> str | None:
+def _find_and_click_tab(
+    page: Page,
+    target: str,
+    settle_ms: int = 5000,
+    profile: dict | None = None,
+    wait_for_strip: bool = False,
+) -> str | None:
     """Finds and clicks a dashboard sheet tab (e.g. Data, Data_Add, Clone Cube).
     If the tab is scrolled off-screen, repeatedly clicks active PAW overflow chevron
     navigation buttons (.ba-common-tabList__edge__wrapper.is-visible.is-right / is-left)
@@ -2558,23 +2564,24 @@ def _find_and_click_tab(page: Page, target: str, settle_ms: int = 5000, profile:
     if is_mock:
         return None
 
-    # Wait up to 2.5s for the tab strip to finish rendering on slower/remote page loads
-    for _wait_try in range(5):
-        has_any_chevron = any(
-            _find_active_tab_chevron(r, "right") is not None or _find_active_tab_chevron(r, "left") is not None
-            for r in search_roots
-        )
-        if has_any_chevron:
-            break
-        try:
-            page.wait_for_timeout(500)
-        except Exception:
-            break
-        search_roots = _tab_search_roots(page)
-        for root in search_roots:
-            tier = _find_visible_tab_now(root, clean_name, name_variants, allow_fallback, settle_ms, wait_page=page)
-            if tier:
-                return tier
+    # Only wait for the tab strip when an explicit tab click is requested (never stall navigate() folder lookups)
+    if wait_for_strip:
+        for _wait_try in range(4):
+            has_any_chevron = any(
+                _find_active_tab_chevron(r, "right") is not None or _find_active_tab_chevron(r, "left") is not None
+                for r in search_roots
+            )
+            if has_any_chevron:
+                break
+            try:
+                page.wait_for_timeout(500)
+            except Exception:
+                break
+            search_roots = _tab_search_roots(page)
+            for root in search_roots:
+                tier = _find_visible_tab_now(root, clean_name, name_variants, allow_fallback, settle_ms, wait_page=page)
+                if tier:
+                    return tier
 
     # 2. Scan across overflowed tabs by clicking active right (then left if we didn't start at left edge)
     for root in search_roots:
@@ -2663,8 +2670,8 @@ def click(page: Page, target: str, profile: dict, raw_text: str = "") -> str:
         if action_btn_tier:
             return action_btn_tier
     elif is_explicit_tab:
-        # User explicitly asked for a tab! Check sheet tabs FIRST.
-        tab_tier = _find_and_click_tab(page, target, action_settle_ms, profile=profile)
+        # User explicitly asked for a tab! Check sheet tabs FIRST (wait briefly for strip to render).
+        tab_tier = _find_and_click_tab(page, target, action_settle_ms, profile=profile, wait_for_strip=True)
         if tab_tier:
             return tab_tier
         # CRITICAL FIX: If explicit tab was requested but not found, DO NOT fall through to generic
