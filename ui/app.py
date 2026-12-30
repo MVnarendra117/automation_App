@@ -2281,7 +2281,7 @@ with tab_logs:
                                 font-size: 11px;
                                 line-height: 1.45;
                             ">
-                                {''.join(log_rows) if log_rows else '<span style=\"color: #666666;\">No logs available</span>'}
+                                {''.join(log_rows) if log_rows else '<span style="color: #666666;">No logs available</span>'}
                             </div>
                             """,
                             unsafe_allow_html=True,
@@ -2649,7 +2649,7 @@ with tab_logs:
                 font-size: 12px;
                 line-height: 1.48;
             ">
-                {''.join(formatted_console_rows) if formatted_console_rows else '<span style=\"color:#666666;\">No log entries matched your filter.</span>'}
+                {''.join(formatted_console_rows) if formatted_console_rows else '<span style="color:#666666;">No log entries matched your filter.</span>'}
             </div>
             """,
             unsafe_allow_html=True,
