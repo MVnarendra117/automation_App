@@ -44,7 +44,16 @@ from core.interpreter import (
 )
 from core.models import ActionType
 from core.orchestrator import BackgroundSuiteRunner, run_test_suite, load_profile
-from reporting.report_writer import write_back_to_original, write_diagnostic_report, create_screenshots_zip
+from reporting.report_writer import (
+    write_back_to_original,
+    write_diagnostic_report,
+    create_screenshots_zip,
+    build_testcase_docx,
+    build_testcase_pdf,
+    build_testcase_xlsx,
+    build_testcase_result_from_folder,
+    _safe_filename_stem,
+)
 
 
 @st.cache_resource
@@ -84,31 +93,80 @@ def _cached_tc_screenshots(tc_folder_path: str) -> list[dict]:
     return get_test_case_screenshots(tc_folder_path)
 
 
-@st.cache_data(max_entries=160, show_spinner=False)
-def _load_thumbnail_jpeg(img_path: str, mtime_ns: int, max_width: int = 720) -> bytes | None:
-    """Generates a compact JPEG preview thumbnail so large lossless PNGs never choke browser rendering."""
+@st.cache_data(max_entries=120, show_spinner=False)
+def _load_thumbnail_jpeg(img_path: str, mtime_ns: int, max_width: int = 1920, quality: int = 95) -> bytes | None:
+    """Generates a high-resolution JPEG preview (sharp subsampling=0) so UI text & numbers stay crisp."""
     import io
     try:
         from PIL import Image
         with Image.open(img_path) as im:
-            im.thumbnail((max_width, max_width))
+            if im.width > max_width:
+                new_h = max(1, int(round(im.height * (max_width / float(im.width)))))
+                im = im.resize((max_width, new_h), Image.Resampling.LANCZOS)
             if im.mode != "RGB":
                 im = im.convert("RGB")
             buf = io.BytesIO()
-            im.save(buf, format="JPEG", quality=82, optimize=True)
+            im.save(buf, format="JPEG", quality=quality, subsampling=0, optimize=True)
             return buf.getvalue()
     except Exception:
         return None
 
 
-def _preview_image(img_path: str, max_width: int = 720):
-    """Returns compact cached JPEG thumbnail bytes for img_path, falling back to img_path."""
+def _preview_image(img_path: str, max_width: int = 1920, quality: int = 95):
+    """Returns crisp cached JPEG bytes (~0.5-1.2 MB) for img_path, falling back to original path."""
     try:
         mtime_ns = os.stat(img_path).st_mtime_ns
     except OSError:
         return img_path
-    thumb = _load_thumbnail_jpeg(img_path, mtime_ns, max_width=max_width)
+    thumb = _load_thumbnail_jpeg(img_path, mtime_ns, max_width=max_width, quality=quality)
     return thumb if thumb is not None else img_path
+
+
+def _render_tc_download_popover(tc_result, key_prefix: str, cache_token: str = "") -> None:
+    """Renders a top-right 'Download' popover menu with step-wise PDF, Word, and Excel exports."""
+    safe_stem = _safe_filename_stem(getattr(tc_result, "test_case", "TestCase"))
+    cache_store = st.session_state.setdefault("_tc_export_cache", {})
+
+    with st.popover("Download", width="stretch"):
+        st.caption("Step-wise report with high-res screenshots (1 per page in PDF & Word).")
+
+        formats = [
+            ("pdf", "PDF (.pdf)", f"{safe_stem}.pdf", "application/pdf", build_testcase_pdf),
+            (
+                "docx",
+                "Word (.docx)",
+                f"{safe_stem}.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                build_testcase_docx,
+            ),
+            (
+                "xlsx",
+                "Excel (.xlsx)",
+                f"{safe_stem}.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                build_testcase_xlsx,
+            ),
+        ]
+
+        for fmt_key, label, fname, mime_type, builder in formats:
+            c_key = f"{key_prefix}_{fmt_key}_{cache_token}"
+            if c_key not in cache_store:
+                if st.button(f"Generate {label}", key=f"gen_{key_prefix}_{fmt_key}", width="stretch"):
+                    try:
+                        with st.spinner(f"Building {label}..."):
+                            cache_store[c_key] = builder(tc_result)
+                        st.rerun()
+                    except Exception as exp_err:
+                        st.error(f"Could not generate {label}: {exp_err}")
+            else:
+                st.download_button(
+                    f"Save {label}",
+                    data=cache_store[c_key],
+                    file_name=fname,
+                    mime=mime_type,
+                    key=f"dl_{key_prefix}_{fmt_key}",
+                    width="stretch",
+                )
 
 
 def _invalidate_history_cache() -> None:
@@ -1870,105 +1928,87 @@ with tab_run:
                 height=0,
             )
 
-            status_area.markdown(
-                f"<strong>Execution:</strong> {render_badge('Running' if active_snap['running'] else 'Finalizing', 'blue', dot=True, dot_color='#3b82f6')} <span style='color:#9b9b9b;'>({active_snap['completed']}/{total} test cases completed)</span>",
-                unsafe_allow_html=True,
-            )
+            _run_poll_secs = 1 if active_snap["running"] else None
 
-            last_log_count = -1
-            last_completed = -1
-            try:
-                while True:
-                    cur_snap = bg_runner.snapshot()
-                    if not cur_snap:
-                        break
-                    logs_cur = cur_snap["logs"]
-                    if len(logs_cur) != last_log_count:
-                        last_log_count = len(logs_cur)
-                        st.session_state.execution_logs = logs_cur
-                        log_box.markdown(render_log_html(logs_cur), unsafe_allow_html=True)
-                    if cur_snap["completed"] != last_completed:
-                        last_completed = cur_snap["completed"]
-                        progress.progress(min(1.0, cur_snap["completed"] / total))
-                        if cur_snap["last_case"]:
-                            last_st = cur_snap["last_status"]
-                            badge_var = "emerald" if last_st == "PASS" else ("amber" if last_st == "STOPPED" else "rose")
-                            status_area.markdown(
-                                f"<strong>Execution:</strong> {render_badge(last_st, badge_var, dot=True, dot_color='#10b981' if last_st=='PASS' else '#f43f5e')} <code>{cur_snap['last_case']}</code> <span style='color:#9b9b9b;'>({cur_snap['completed']}/{total} completed)</span>",
-                                unsafe_allow_html=True,
-                            )
-                    if not cur_snap["running"]:
-                        active_snap = cur_snap
-                        break
-                    time.sleep(0.35)
-            except BaseException as ui_exc:
-                # If Streamlit aborts this UI render (e.g. browser tab throttled or WebSocket disconnected),
-                # exit ONLY the UI polling loop while the background worker thread continues uninterrupted.
-                if not isinstance(ui_exc, Exception):
-                    raise
+            @st.fragment(run_every=_run_poll_secs)
+            def _live_run_monitor() -> None:
+                cur_snap = bg_runner.snapshot() or active_snap
+                if not cur_snap:
+                    return
+                logs_cur = cur_snap["logs"]
+                st.session_state.execution_logs = list(logs_cur)
+                if cur_snap["results"]:
+                    st.session_state.results = list(cur_snap["results"])
 
-            final_snap = bg_runner.snapshot() or active_snap
-            if final_snap and final_snap["done"]:
-                results = final_snap["results"]
-                st.session_state.results = results
-                st.session_state.execution_logs = list(final_snap["logs"])
-                st.session_state.log_file_path = final_snap["log_file_path"]
-                bg_runner.mark_ui_finalized()
-                _invalidate_history_cache()
-                log_box.markdown(render_log_html(final_snap["logs"]), unsafe_allow_html=True)
-                progress.progress(1.0 if not final_snap["stop_requested"] else min(1.0, final_snap["completed"] / total))
+                progress.progress(
+                    1.0 if (cur_snap["done"] and not cur_snap["stop_requested"]) else min(1.0, cur_snap["completed"] / total)
+                )
+                log_box.markdown(render_log_html(logs_cur), unsafe_allow_html=True)
 
-                if final_snap["error"]:
-                    status_area.error(f"Execution error: {final_snap['error']}")
-                    st.error(f"Execution error: {final_snap['error']}")
-                    stop_area.empty()
-                elif final_snap["stop_requested"] or any(r.status == "STOPPED" for r in results):
-                    status_area.warning(f"Testing stopped by user — {len(results)} test case(s) evaluated.")
-                    stop_area.markdown(
-                        """
-                        <div style="display: flex; justify-content: flex-end; align-items: center; margin-top: 2px;">
-                            <button type="button" disabled style="
-                                background: #181818;
-                                color: #9b9b9b;
-                                border: 1px solid #272727;
-                                padding: 8px 14px;
-                                font-size: 13px;
-                                font-weight: 500;
-                                border-radius: 8px;
-                                width: 100%;
-                                cursor: not-allowed;
-                                display: flex;
-                                align-items: center;
-                                justify-content: center;
-                            ">
-                                Execution stopped
-                            </button>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
-                    components.html(
-                        """
-                        <script>
-                        (function() {
-                            setTimeout(function() {
-                                const parentDoc = window.parent.document;
-                                const tabs = parentDoc.querySelectorAll('[role="tab"]');
-                                for (const t of tabs) {
-                                    if (t.innerText && t.innerText.includes("Results")) {
-                                        t.click();
-                                        break;
-                                    }
-                                }
-                            }, 500);
-                        })();
-                        </script>
-                        """,
-                        height=0,
-                    )
-                else:
-                    status_area.success(f"Suite execution complete — {len(results)} test case(s) executed. View Results.")
-                    stop_area.empty()
+                if cur_snap["running"]:
+                    if cur_snap["last_case"]:
+                        last_st = cur_snap["last_status"]
+                        badge_var = "emerald" if last_st == "PASS" else ("amber" if last_st == "STOPPED" else "rose")
+                        status_area.markdown(
+                            f"<strong>Execution:</strong> {render_badge(last_st, badge_var, dot=True, dot_color='#10b981' if last_st=='PASS' else '#f43f5e')} "
+                            f"<code>{cur_snap['last_case']}</code> <span style='color:#9b9b9b;'>({cur_snap['completed']}/{total} completed — open Results tab to view finished cases live)</span>",
+                            unsafe_allow_html=True,
+                        )
+                    else:
+                        status_area.markdown(
+                            f"<strong>Execution:</strong> {render_badge('Running', 'blue', dot=True, dot_color='#3b82f6')} "
+                            f"<span style='color:#9b9b9b;'>({cur_snap['completed']}/{total} test cases completed)</span>",
+                            unsafe_allow_html=True,
+                        )
+                    return
+
+                if cur_snap["done"]:
+                    results = cur_snap["results"]
+                    st.session_state.results = results
+                    st.session_state.execution_logs = list(cur_snap["logs"])
+                    st.session_state.log_file_path = cur_snap["log_file_path"]
+                    already_final = bool(cur_snap.get("ui_finalized"))
+                    if not already_final:
+                        bg_runner.mark_ui_finalized()
+                        _invalidate_history_cache()
+
+                    if cur_snap["error"]:
+                        status_area.error(f"Execution error: {cur_snap['error']}")
+                        st.error(f"Execution error: {cur_snap['error']}")
+                        stop_area.empty()
+                    elif cur_snap["stop_requested"] or any(r.status == "STOPPED" for r in results):
+                        status_area.warning(f"Testing stopped by user — {len(results)} test case(s) evaluated.")
+                        stop_area.markdown(
+                            """
+                            <div style="display: flex; justify-content: flex-end; align-items: center; margin-top: 2px;">
+                                <button type="button" disabled style="
+                                    background: #181818;
+                                    color: #9b9b9b;
+                                    border: 1px solid #272727;
+                                    padding: 8px 14px;
+                                    font-size: 13px;
+                                    font-weight: 500;
+                                    border-radius: 8px;
+                                    width: 100%;
+                                    cursor: not-allowed;
+                                    display: flex;
+                                    align-items: center;
+                                    justify-content: center;
+                                ">
+                                    Execution stopped
+                                </button>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                    else:
+                        status_area.success(f"Suite execution complete — {len(results)} test case(s) executed. View Results.")
+                        stop_area.empty()
+
+                    if not already_final:
+                        st.rerun()
+
+            _live_run_monitor()
 
 # ==============================================================================
 # TAB 4: RESULTS
@@ -1979,10 +2019,32 @@ with tab_results:
         "Review test outcomes, step level diagnostics, failure screenshots, and export structured Excel and ZIP packages.",
     )
 
-    if not st.session_state.results:
-        st.info("No test execution results available. Launch a test run in the Run tab to generate outcome reports.")
-    else:
-        results = st.session_state.results
+    _res_init_snap = bg_runner.snapshot()
+    _res_is_live = bool(_res_init_snap and _res_init_snap["running"])
+
+    @st.fragment(run_every=3 if _res_is_live else None)
+    def _render_live_results_panel() -> None:
+        live_snap = bg_runner.snapshot()
+        if live_snap and live_snap["running"]:
+            results = list(live_snap["results"])
+            if results:
+                st.session_state.results = results
+            st.info(
+                f"Live execution in progress — {live_snap['completed']} of {live_snap['total']} test case(s) completed. "
+                "Finished test cases appear below automatically while the remaining ones run."
+            )
+        else:
+            if live_snap and live_snap["done"] and live_snap["results"] and not st.session_state.results:
+                st.session_state.results = list(live_snap["results"])
+            results = st.session_state.results or []
+
+        if not results:
+            if live_snap and live_snap["running"]:
+                st.caption("Waiting for the first test case to finish...")
+            else:
+                st.info("No test execution results available. Launch a test run in the Run tab to generate outcome reports.")
+            return
+
         passed = sum(1 for r in results if r.status == "PASS")
         failed = sum(1 for r in results if r.status == "FAIL")
         skipped = sum(1 for r in results if r.status == "SKIPPED")
@@ -2004,7 +2066,8 @@ with tab_results:
 
         st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
 
-        for r in results:
+        run_token = (live_snap.get("job_id", "") if live_snap else "") or str(len(results))
+        for tc_idx, r in enumerate(results):
             badge_map = {
                 "PASS": ("Passed", "emerald", "#10b981"),
                 "FAIL": ("Failed", "rose", "#f43f5e"),
@@ -2018,6 +2081,8 @@ with tab_results:
                 r_c1, r_c2 = st.columns([4.5, 1.5], vertical_alignment="center")
                 with r_c1:
                     st.markdown(f"{b_html} &nbsp; <strong>Duration:</strong> <code>{r.duration_seconds}s</code>", unsafe_allow_html=True)
+                with r_c2:
+                    _render_tc_download_popover(r, key_prefix=f"res_tc_{tc_idx}", cache_token=f"{run_token}_{tc_idx}")
 
                 if r.error:
                     st.error(f"Error: {r.error}")
@@ -2040,13 +2105,11 @@ with tab_results:
                         unsafe_allow_html=True,
                     )
                     if step.screenshot_path and os.path.exists(step.screenshot_path):
-                        img_col, _ = st.columns([1.5, 1])
-                        with img_col:
-                            st.image(
-                                _preview_image(step.screenshot_path, max_width=760),
-                                caption=f"Step {step.step_no}: {step_desc} [{step.action_type}]",
-                                width='stretch',
-                            )
+                        st.image(
+                            _preview_image(step.screenshot_path, max_width=1920, quality=95),
+                            caption=f"Step {step.step_no}: {step_desc} [{step.action_type}]",
+                            width='stretch',
+                        )
                     st.markdown("<div style='height: 4px;'></div>", unsafe_allow_html=True)
 
                 if r.screenshots:
@@ -2054,7 +2117,7 @@ with tab_results:
                         load_gal = st.checkbox(
                             "Load gallery thumbnails",
                             value=False,
-                            key=f"res_gal_load_{r.test_case}",
+                            key=f"res_gal_load_{tc_idx}_{r.test_case}",
                         )
                         if load_gal:
                             cols = st.columns(3)
@@ -2062,11 +2125,15 @@ with tab_results:
                                 if os.path.exists(s_path):
                                     col_idx = idx % 3
                                     cols[col_idx].image(
-                                        _preview_image(s_path, max_width=540),
+                                        _preview_image(s_path, max_width=1280, quality=92),
                                         caption=os.path.basename(s_path),
                                         width='stretch',
                                     )
 
+    _render_live_results_panel()
+
+    if st.session_state.results:
+        results = st.session_state.results
         st.markdown("<div style='border-top: 1px solid #272727; margin: 20px 0;'></div>", unsafe_allow_html=True)
         render_section_header("Export reports and diagnostics", "Download structured reports with embedded screenshots and execution logs.")
 
@@ -2243,7 +2310,7 @@ with tab_logs:
                         shot_path = failing_step.screenshot_path if (failing_step and failing_step.screenshot_path) else r.screenshot_path
                         if shot_path and os.path.exists(shot_path):
                             st.image(
-                                _preview_image(shot_path, max_width=960),
+                                _preview_image(shot_path, max_width=1920, quality=95),
                                 caption=f"Captured at failure: {os.path.basename(shot_path)}",
                                 width='stretch',
                             )
@@ -2321,7 +2388,7 @@ with tab_logs:
                             if step.detail:
                                 st.caption(f"Detail: {step.detail}")
                             if step.screenshot_path and os.path.exists(step.screenshot_path):
-                                st.image(_preview_image(step.screenshot_path, max_width=760), caption=f"Step {step.step_no} Screenshot", width='stretch')
+                                st.image(_preview_image(step.screenshot_path, max_width=1920, quality=95), caption=f"Step {step.step_no} Screenshot", width='stretch')
                             else:
                                 st.caption("No screenshot captured for this step.")
                         with step_c2:
@@ -2901,7 +2968,15 @@ with tab_history:
     elif selected_run_path and selected_tc_path:
         run_name = os.path.basename(selected_run_path)
         tc_name = os.path.basename(selected_tc_path)
-        st.caption(f"Run: `{run_name}` | Test case: `{tc_name}`")
+        ht_c1, ht_c2 = st.columns([4.5, 1.5], vertical_alignment="center")
+        with ht_c1:
+            st.caption(f"Run: `{run_name}` | Test case: `{tc_name}`")
+        with ht_c2:
+            _render_tc_download_popover(
+                build_testcase_result_from_folder(selected_tc_path),
+                key_prefix=f"hist_tc_{_safe_filename_stem(tc_name, 30)}",
+                cache_token=f"{run_name}_{tc_name}",
+            )
 
         tc_log_p = os.path.join(selected_tc_path, "test_case.log")
         if os.path.exists(tc_log_p):
@@ -2954,7 +3029,7 @@ with tab_history:
                             with st.container(border=True):
                                 badge = render_badge("Failure screenshot", "rose", dot=True, dot_color="#f43f5e") if s["is_failure"] else render_badge("Step screenshot", "blue")
                                 st.markdown(f"{badge} &nbsp; <span style='color: #9b9b9b; font-size: 11px; font-family: monospace;'>({s['size_kb']} KB)</span>", unsafe_allow_html=True)
-                                img_payload = s["path"] if full_quality else _preview_image(s["path"], max_width=720)
+                                img_payload = s["path"] if full_quality else _preview_image(s["path"], max_width=1920, quality=95)
                                 st.image(img_payload, caption=s["name"], width='stretch')
                                 if st.button(f"Prepare download ({s['name']})", key=f"prep_dl_{s_start + i + c_idx}_{s['name']}", width='stretch'):
                                     st.session_state["hist_ready_dl_path"] = s["path"]
