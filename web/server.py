@@ -961,6 +961,63 @@ def export_run_log(request: Request, run_id: str):
 
 
 # ---------------------------------------------------------------------------
+# Private Log Explorer Endpoints (for Logs Tab parity)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/logs/files")
+def list_log_files(request: Request):
+    sess = _get_req_session(request)
+    logs_dir = sess.root / "logs"
+    files = []
+    if logs_dir.is_dir():
+        for fp in sorted(logs_dir.glob("execution_*.log"), reverse=True):
+            fname = fp.name
+            m = re.search(r"execution_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})", fname)
+            if m:
+                d_str = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+                t_str = f"{m.group(4)}:{m.group(5)}:{m.group(6)}"
+            else:
+                dt = datetime.datetime.fromtimestamp(fp.stat().st_mtime)
+                d_str = dt.strftime("%Y-%m-%d")
+                t_str = dt.strftime("%H:%M:%S")
+            try:
+                sz_kb = round(fp.stat().st_size / 1024, 1)
+            except OSError:
+                sz_kb = 0.0
+            files.append(
+                {
+                    "filename": fname,
+                    "label": f"{d_str} at {t_str} ({fname})",
+                    "date": d_str,
+                    "time": t_str,
+                    "size_kb": sz_kb,
+                }
+            )
+    return {"files": files}
+
+
+@app.get("/api/logs/files/{filename}")
+def read_log_file(request: Request, filename: str):
+    sess = _get_req_session(request)
+    target = (sess.root / "logs" / filename).resolve()
+    if not _is_within(target, sess.root / "logs") or not target.is_file():
+        raise HTTPException(status_code=404, detail="Log file not found")
+    lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+    sz_kb = round(target.stat().st_size / 1024, 1)
+    return {"filename": filename, "size_kb": sz_kb, "lines": lines}
+
+
+@app.get("/api/logs/files/{filename}/download")
+def download_log_file(request: Request, filename: str):
+    sess = _get_req_session(request)
+    target = (sess.root / "logs" / filename).resolve()
+    if not _is_within(target, sess.root / "logs") or not target.is_file():
+        raise HTTPException(status_code=404, detail="Log file not found")
+    return FileResponse(str(target), media_type="text/plain", filename=filename)
+
+
+# ---------------------------------------------------------------------------
 # Private History & File Serving Endpoints
 # ---------------------------------------------------------------------------
 
