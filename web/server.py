@@ -753,6 +753,7 @@ class StartRunPayload(BaseModel):
     process_timeout_minutes: int = 200
     browser_channel: str = "chromium"
     show_browser: bool = False
+    selected_uids: list[str] | None = None
 
 
 @app.post("/api/runs")
@@ -768,6 +769,10 @@ def start_run(request: Request, payload: StartRunPayload):
             cur = sess.runs[sess.active_run_id]
             if cur.status in ("queued", "running"):
                 raise HTTPException(status_code=409, detail="You already have a test run in progress. Stop it before launching another.")
+
+        if payload.selected_uids is not None:
+            valid_uids = {_ensure_uid(tc) for tc in sess.test_cases}
+            sess.selected_uids = set(payload.selected_uids) & valid_uids
 
         selected = [tc for tc in sess.test_cases if _ensure_uid(tc) in sess.selected_uids]
         if not selected:

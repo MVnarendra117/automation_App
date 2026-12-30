@@ -670,7 +670,7 @@
     const disableLaunch = isLive || selected.length === 0 || unresolved > 0;
 
     html += `
-      <form class="form-card" id="run-form">
+      <form class="form-card" id="run-form" novalidate>
         <div class="field-group" style="margin-bottom:16px;">
           <div class="field-label-row">
             <label class="field-label" for="rf-url">Target application URL</label>
@@ -700,7 +700,7 @@
               ${helpIcon("Maximum wait time for long running TM1 processes (default 200 mins) before timeout.")}
             </div>
             <div class="stepper-wrap">
-              <input id="rf-timeout" type="number" min="1" max="600" step="5" value="${esc(state.runForm.process_timeout_minutes)}" ${isLive ? "disabled" : ""} />
+              <input id="rf-timeout" type="number" min="1" max="600" step="1" value="${esc(state.runForm.process_timeout_minutes)}" ${isLive ? "disabled" : ""} />
               <button type="button" class="stepper-btn" id="btn-to-minus" ${isLive ? "disabled" : ""}>−</button>
               <button type="button" class="stepper-btn" id="btn-to-plus" ${isLive ? "disabled" : ""}>+</button>
             </div>
@@ -823,14 +823,33 @@
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
         syncForm();
+        const url = state.runForm.base_url.trim();
+        const user = state.runForm.username.trim();
+        const timeoutNum = Number($("rf-timeout").value);
+        const selectedUids = state.testCases.filter((t) => t.selected).map((t) => t.uid);
+
+        if (!url) { toast("Please enter the target application URL.", "error"); $("rf-url").focus(); return; }
+        if (!user) { toast("Please enter your username.", "error"); $("rf-user").focus(); return; }
+        if (!Number.isFinite(timeoutNum) || timeoutNum < 1 || timeoutNum > 600) {
+          toast("Process execution timeout must be between 1 and 600 minutes.", "error");
+          $("rf-timeout").focus();
+          return;
+        }
+        if (!selectedUids.length) { toast("No test cases selected. Select at least one in the Review tab.", "error"); return; }
+
+        const submitBtn = form.querySelector('button[type="submit"]');
+        if (submitBtn) submitBtn.disabled = true;
+
         try {
           const data = await api("/api/runs", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               ...state.runForm,
-              base_url: state.runForm.base_url.trim(),
-              username: state.runForm.username.trim(),
+              base_url: url,
+              username: user,
+              process_timeout_minutes: Math.round(timeoutNum),
+              selected_uids: selectedUids,
             }),
           });
           state.activeRun = data.run;
@@ -841,6 +860,7 @@
           connectRunStream(data.run.run_id);
         } catch (err) {
           toast(err.message, "error");
+          if (submitBtn) submitBtn.disabled = false;
         }
       });
     }
@@ -920,24 +940,30 @@
       }
     };
 
-    ws.onerror = () => {
-      if (!state.pollTimer) {
-        state.pollTimer = setInterval(async () => {
-          try {
-            const data = await api(`/api/runs/${encodeURIComponent(runId)}?include_results=false`);
-            state.serverCapacity = data.server_capacity || state.serverCapacity;
-            const prevLen = (state.activeRun && state.activeRun.logs ? state.activeRun.logs.length : 0);
-            state.activeRun = data.run;
-            if (data.run.logs.length > prevLen) appendTerminalLines(data.run.logs.slice(prevLen));
-            updateHeader();
-            updateLiveProgressDOM(data.run);
-            if (["completed", "stopped", "error"].includes(data.run.status)) {
-              clearInterval(state.pollTimer);
-              state.pollTimer = null;
-              await finalizeRun(runId);
-            }
-          } catch (_) {}
-        }, 1200);
+    const startFallbackPoll = () => {
+      if (state.pollTimer) return;
+      state.pollTimer = setInterval(async () => {
+        try {
+          const data = await api(`/api/runs/${encodeURIComponent(runId)}?include_results=false`);
+          state.serverCapacity = data.server_capacity || state.serverCapacity;
+          const prevLen = (state.activeRun && state.activeRun.logs ? state.activeRun.logs.length : 0);
+          state.activeRun = data.run;
+          if (data.run.logs.length > prevLen) appendTerminalLines(data.run.logs.slice(prevLen));
+          updateHeader();
+          updateLiveProgressDOM(data.run);
+          if (["completed", "stopped", "error"].includes(data.run.status)) {
+            clearInterval(state.pollTimer);
+            state.pollTimer = null;
+            await finalizeRun(runId);
+          }
+        } catch (_) {}
+      }, 1200);
+    };
+
+    ws.onerror = startFallbackPoll;
+    ws.onclose = () => {
+      if (state.activeRun && state.activeRun.run_id === runId && ["queued", "running"].includes(state.activeRun.status)) {
+        startFallbackPoll();
       }
     };
   }
