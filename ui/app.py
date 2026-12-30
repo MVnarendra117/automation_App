@@ -56,52 +56,66 @@ from reporting.report_writer import (
 )
 
 
-def _render_testcase_download_popover(tc_obj, key_prefix: str, label: str = "Download") -> None:
-    """Renders an on-demand Download popover offering step-by-step Word, PDF, and Excel reports."""
-    safe_name = safe_export_filename(getattr(tc_obj, "test_case", "TestCase"))
-    with st.popover(label):
-        st.caption("Step-by-step report with screenshots:")
+@st.cache_data(max_entries=48, show_spinner=False)
+def _cached_tc_export_bytes(fmt: str, cache_sig: tuple, _tc_obj) -> bytes:
+    """Caches per-test-case Word/PDF/Excel bytes so direct download buttons stay snappy."""
+    if fmt == "docx":
+        return build_testcase_docx_bytes(_tc_obj)
+    if fmt == "pdf":
+        return build_testcase_pdf_bytes(_tc_obj)
+    return build_testcase_excel_bytes(_tc_obj)
 
-        if st.button("Word (.docx)", key=f"{key_prefix}_prep_docx", width="stretch"):
-            st.session_state[f"{key_prefix}_docx_bytes"] = build_testcase_docx_bytes(tc_obj)
-        docx_data = st.session_state.get(f"{key_prefix}_docx_bytes")
-        if docx_data:
+
+def _render_testcase_download_popover(tc_obj, key_prefix: str, label: str = "Download") -> None:
+    """Renders a compact one-click Download popover for step-by-step Word, PDF, and Excel reports."""
+    safe_name = safe_export_filename(getattr(tc_obj, "test_case", "TestCase"))
+    shot_sigs = tuple(
+        (
+            getattr(s, "step_no", 0),
+            getattr(s, "status", ""),
+            getattr(s, "screenshot_path", ""),
+            os.stat(s.screenshot_path).st_mtime_ns
+            if getattr(s, "screenshot_path", "") and os.path.exists(s.screenshot_path)
+            else 0,
+        )
+        for s in (getattr(tc_obj, "step_results", None) or [])
+    )
+    cache_sig = (
+        safe_name,
+        str(getattr(tc_obj, "status", "")),
+        str(getattr(tc_obj, "duration_seconds", 0)),
+        str(getattr(tc_obj, "error", "")),
+        shot_sigs,
+    )
+
+    with st.popover(label):
+        c_w, c_p, c_e = st.columns(3, gap="small")
+        with c_w:
             st.download_button(
-                "Save Word (.docx)",
-                data=docx_data,
+                "Word",
+                data=_cached_tc_export_bytes("docx", cache_sig, tc_obj),
                 file_name=f"{safe_name}.docx",
                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                key=f"{key_prefix}_save_docx",
+                key=f"{key_prefix}_dl_docx",
                 width="stretch",
-                type="primary",
             )
-
-        if st.button("PDF (.pdf)", key=f"{key_prefix}_prep_pdf", width="stretch"):
-            st.session_state[f"{key_prefix}_pdf_bytes"] = build_testcase_pdf_bytes(tc_obj)
-        pdf_data = st.session_state.get(f"{key_prefix}_pdf_bytes")
-        if pdf_data:
+        with c_p:
             st.download_button(
-                "Save PDF (.pdf)",
-                data=pdf_data,
+                "PDF",
+                data=_cached_tc_export_bytes("pdf", cache_sig, tc_obj),
                 file_name=f"{safe_name}.pdf",
                 mime="application/pdf",
-                key=f"{key_prefix}_save_pdf",
+                key=f"{key_prefix}_dl_pdf",
                 width="stretch",
-                type="primary",
             )
-
-        if st.button("Excel (.xlsx)", key=f"{key_prefix}_prep_xlsx", width="stretch"):
-            st.session_state[f"{key_prefix}_xlsx_bytes"] = build_testcase_excel_bytes(tc_obj)
-        xlsx_data = st.session_state.get(f"{key_prefix}_xlsx_bytes")
-        if xlsx_data:
+        with c_e:
             st.download_button(
-                "Save Excel (.xlsx)",
-                data=xlsx_data,
+                "Excel",
+                data=_cached_tc_export_bytes("xlsx", cache_sig, tc_obj),
                 file_name=f"{safe_name}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                key=f"{key_prefix}_save_xlsx",
+                key=f"{key_prefix}_dl_xlsx",
                 width="stretch",
-                type="primary",
             )
 
 
@@ -830,6 +844,19 @@ st.markdown(
         border: none !important;
         opacity: 0 !important;
         pointer-events: none !important;
+    }
+
+    /* Compact one-click Download popover */
+    [data-testid="stPopoverBody"] {
+        padding: 8px 10px !important;
+        min-width: 245px !important;
+        max-width: 280px !important;
+    }
+    [data-testid="stPopoverBody"] button[data-testid="stBaseButton-secondary"] {
+        padding: 5px 8px !important;
+        min-height: 32px !important;
+        font-size: 12px !important;
+        white-space: nowrap !important;
     }
     </style>
     """,
